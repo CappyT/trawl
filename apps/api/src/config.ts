@@ -223,7 +223,10 @@ export const residentialProxyPool = ProxyPool.fromEnv(
   process.env.RESIDENTIAL_PROXY_URL,
   process.env.RESIDENTIAL_PROXY_LIST_FILE,
   SCRAPE_PROXY_SELECTION,
+  { rotatesOnReconnect: true },
 )
+// Extra Tier 4 attempts through the same rotating gateway before it goes into cooldown.
+export const RESIDENTIAL_RECONNECT_ATTEMPTS = nonNegativeInteger(process.env.RESIDENTIAL_PROXY_ATTEMPTS, 0)
 
 // MITM forward-proxy mode
 // Direct HTTP(S) forwarding with browser escalation for supported challenges.

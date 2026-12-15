@@ -96,6 +96,9 @@ export interface OrchestratorDeps {
   // The caller pinned req.proxy to a configured pool endpoint for this request.
   proxyFromPool?: boolean
   residentialProxyPool?: ProxyPool
+  // Reconnects allowed through a rotating residential gateway (pool.rotatesOnReconnect)
+  // after a blocked Tier 4 attempt, before the gateway is marked bad.
+  residentialReconnectAttempts?: number
   // Deployment-wide lower bound for the escalation ladder. API request flags may
   // raise this floor, but never lower it.
   minTier?: TierResult["tier"]
@@ -959,6 +962,10 @@ async function scrapeWithinBudget(
 
     let t4: Awaited<ReturnType<typeof runTier4>>
     const runTier4Lazy = runners.tier4 ?? (await import("./tiers/4")).runTier4
+    // A single backconnect gateway hands out a different exit IP per connection. Reconnects
+    // are budgeted apart from MAX_PROXY_ATTEMPTS so a blocked exit does not eat the
+    // distinct-proxy budget, and vice versa.
+    let reconnectsLeft = Math.max(deps.residentialReconnectAttempts ?? 0, 0)
     for (let attempt = 0; ; attempt++) {
       console.log(`[orchestrator] Tier 4 via residential proxy: ${proxy4.replace(/\/\/[^@]*@/, "//**@")}`)
       budget.check()
@@ -1001,7 +1008,17 @@ async function scrapeWithinBudget(
         continue
       }
       const pool = deps.residentialProxyPool
-      if (t4.status !== "blocked" || callerProxy || !pool || attempt + 1 >= MAX_PROXY_ATTEMPTS) break
+      if (t4.status !== "blocked" || callerProxy || !pool) break
+      if (pool.rotatesOnReconnect && reconnectsLeft > 0) {
+        await checkPostReplay(t4)
+        reconnectsLeft--
+        attempt--
+        console.log(
+          `[orchestrator] Tier 4 exit blocked, reconnecting rotating residential gateway ${proxy4.replace(/\/\/[^@]*@/, "//**@")}`,
+        )
+        continue
+      }
+      if (attempt + 1 >= MAX_PROXY_ATTEMPTS) break
       await checkPostReplay(t4)
       pool.markBad(proxy4)
       const next = pool.next(domain)
